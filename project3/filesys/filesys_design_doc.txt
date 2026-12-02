@@ -8,8 +8,8 @@
 
 >> Fill in the names and email addresses of your group members.
 
-FirstName LastName <email@utexas.edu>
-FirstName LastName <email@utexas.edu>
+Isaac Shepherd is23423@eid.utexas.edu
+Michael Kirl mkirl45627@my.utexas.edu
 
 ---- PRELIMINARIES ----
 
@@ -29,8 +29,41 @@ FirstName LastName <email@utexas.edu>
 >> `struct' member, global or static variable, `typedef', or
 >> enumeration.  Identify the purpose of each in 25 words or less.
 
+DIRECT_CNT 123 // changed from 124 
+INDIRECT_CNT 128
+We needed to size the three allocation levels in inode_allocate() / inode_deallocate to make room for is_dir while still keeping the struct one sector.
+
+struct inode_disk {
+  off_t     length;
+  unsigned  magic;
+  bool      is_dir; // New, value is true if inode is a directory
+  block_sector_t direct[DIRECT_CNT]; // New 
+  block_sector_t indirect; // New
+  block_sector_t double_indirect; // New
+};
+Refactored the inode_disk to tell if directory or note for dir_create(), directory removal, and path code. 
+direct[123]: data sectors are reachable withoutu dereferencing. (level 1 of the multilevel index)
+indirect: sector of a block hold 128 data sector numbers. (level 2)
+double_indirect: sector of a block holding indirect sector numbers (level 3)
+We deleted start since we cant assume contiguous memory.
+
+struct indirect_block {
+    block_sector_t sectors[INDIRECT_CNT]; 
+  }
+
+  Reused both as level 2 and 3 as blocks of sector numbers.
+
+
 >> A2: What is the maximum size of a file supported by your inode
 >> structure?  Show your work.
+
+A sector is 512 bytes and an index entry is a 4 byte sector number.
+direct (123 sectors)
+indirect (128 sectors)
+double-indirect: 128 x 128 = 16384
+16384 + 128 + 123 = 16635
+16635 * 512 bytes = 8.125MB
+
 
 ---- RATIONALE ----
 
@@ -40,6 +73,9 @@ FirstName LastName <email@utexas.edu>
 >> structure, and what advantages and disadvantages does your
 >> structure have, compared to a multilevel index?
 
+Yes, it is multilevel index. All levels except direct are allocated as needed by inode_allocate(), so a file only allocates an index block when it needs a sector at that level. This way faster paths stay cheap since any sector under 61KB will only use the direct sectors. Level 2 cost one block read while level 3 cost 2. This combination maximizes direct pointers inside a 512 byte inode disk, alongside length, magic, is_dir, and double indirect which all together gives us the 8 MB Pintos partion we need. Performance wise, Linked lists have O(N) traversals for random access. 
+
+                          
                             SUBDIRECTORIES
                             ==============
 
@@ -48,16 +84,45 @@ FirstName LastName <email@utexas.edu>
 >> B1: Copy here the declaration of each new or changed `struct' or
 >> `struct' member, global or static variable, `typedef', or
 >> enumeration.  Identify the purpose of each in 25 words or less.
+>>
+>> struct dir *cwd
+>> The threads current working directory. This is a per per process cwd whose life time is managed through reference-counted struct dir * When it is null it means its the root.
+>>
+>> is_dir and struct dir *dir were added to struct fd_entry to allow us to refer to either an open file or directory.
 
 ---- ALGORITHMS ----
 
 >> B2: Describe your code for traversing a user-specified path.  How
 >> do traversals of absolute and relative paths differ?
 
+All file system entry points go through one helper. filesys_resolve_path(path, name) which turns userpaths into the directory that contains the final name token as well as the name of the final token. Separating navigating to the containing directory and deciding if the last token exists allows us to support 3 different cases. For creating the component must not already exist. For open the last token must exist, and for open_dir it must be a directory. For mkdir the containing path must exist and the final name must not.
+
+Traversing:
+We copy the path so it can be mutated.
+
+The path is tokenized and then each part is looked up with dir_lookup() in the directory we are currently in. A token must name a directory before we enter it. Naming a regular file at a non final position is a failure.
+
+Once the traversing reaches the point where the token is the final one, we stop and hand back the current directory and final name.
+
+The returned struct dir is reference counted by dir_open and the caller dir_close closes it. So every reference is released.
+
+For absolute and relative paths the only difference is the start directory. 
+
+Absolute paths (leading / ) start at the root directory (dir_open_root())
+Relative paths (no leading /): start at cwd and fall back to root if cwd is null
+
+"." and "..": becuase every directory is created with a real "." (itself) and ".." (ites parent) and the root has "." that ponts to root. and ".." points to root. These are resolved by dir_lookup(). The self referencing prevents us from walking off the path and makes "/" resolve back to its root. 
+
 ---- RATIONALE ----
 
 >> B6: Explain why you chose to represent the current directory of a
 >> process the way you did.
+
+We stored the cwd as a per thread ref count struct dir. Not as a path string or inode number.
+
+A string would require resolving the path again on every relative operation. The string would also not update if the directory were renamed or removed. A handle stays valid until we release it.
+
+With a reference counted handle a cwd must keep pointing at a directory that still exists. By making the cwd a reference and having removal rules we can ensure that directories do not get released while its still being used. We use a global filesys lock which likely wouldnt scale in a more advanced OS but works for this assignment.
 
                            SURVEY QUESTIONS
                            ================
